@@ -1,17 +1,40 @@
-import { db } from "@/db";
+import { isDatabaseConfigured } from "@/db";
 import { products, newsletterSubscribers, enquiries, mockOrders, type Product, type NewProduct } from "@/db/schema";
 import { INITIAL_PRODUCTS } from "@/data/products";
 import { eq, desc, asc, ilike, or } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 
 let isDbInitialized = false;
+let db: ReturnType<typeof import("drizzle-orm/node-postgres").drizzle> | null = null;
+
+async function getDb() {
+  if (!isDatabaseConfigured()) {
+    throw new Error("Database not configured");
+  }
+
+  if (!db) {
+    const { drizzle } = await import("drizzle-orm/node-postgres");
+    const { Pool } = await import("pg");
+    const databaseUrl = process.env.DATABASE_URL!;
+    const pool = new Pool({ connectionString: databaseUrl });
+    db = drizzle(pool);
+  }
+
+  return db;
+}
 
 export async function ensureDatabaseReady() {
   if (isDbInitialized) return;
 
+  if (!isDatabaseConfigured()) {
+    return; // Skip initialization if no database
+  }
+
   try {
+    const database = await getDb();
+
     // Ensure tables exist using raw SQL schema setup if drizzle push hasn't run yet
-    await db.execute(sql`
+    await database.execute(sql`
       CREATE TABLE IF NOT EXISTS products (
         id SERIAL PRIMARY KEY,
         slug TEXT NOT NULL UNIQUE,
@@ -76,13 +99,13 @@ export async function ensureDatabaseReady() {
     `);
 
     // Check if products table has rows
-    const countResult = await db.execute(sql`SELECT count(*)::int as count FROM products`);
+    const countResult = await database.execute(sql`SELECT count(*)::int as count FROM products`);
     const count = Number(countResult.rows[0]?.count ?? 0);
 
     if (count === 0) {
       // Seed initial products
       for (const item of INITIAL_PRODUCTS) {
-        await db.insert(products).values({
+        await database.insert(products).values({
           slug: item.slug,
           name: item.name,
           tagline: item.tagline,
@@ -114,17 +137,8 @@ export async function ensureDatabaseReady() {
   }
 }
 
-export async function getAllProducts(): Promise<Product[]> {
-  try {
-    await ensureDatabaseReady();
-    const result = await db.select().from(products).orderBy(desc(products.isFeatured), asc(products.id));
-    if (result.length > 0) return result;
-  } catch (e) {
-    console.warn("Falling back to INITIAL_PRODUCTS memory list:", e);
-  }
-
-  // Fallback to initial products if DB read fails
-  return INITIAL_PRODUCTS.map((p, idx) => ({
+function mapInitialProduct(p: typeof INITIAL_PRODUCTS[0], idx: number): Product {
+  return {
     id: idx + 1,
     slug: p.slug,
     name: p.name,
@@ -148,13 +162,38 @@ export async function getAllProducts(): Promise<Product[]> {
     rating: p.rating,
     reviewCount: p.reviewCount,
     createdAt: new Date(),
-  }));
+  };
+}
+
+export async function getAllProducts(): Promise<Product[]> {
+  if (!isDatabaseConfigured()) {
+    return INITIAL_PRODUCTS.map(mapInitialProduct);
+  }
+
+  try {
+    await ensureDatabaseReady();
+    const database = await getDb();
+    const result = await database.select().from(products).orderBy(desc(products.isFeatured), asc(products.id));
+    if (result.length > 0) return result;
+  } catch (e) {
+    console.warn("Falling back to INITIAL_PRODUCTS memory list:", e);
+  }
+
+  // Fallback to initial products if DB read fails
+  return INITIAL_PRODUCTS.map(mapInitialProduct);
 }
 
 export async function getProductBySlug(slug: string): Promise<Product | null> {
+  if (!isDatabaseConfigured()) {
+    const found = INITIAL_PRODUCTS.find((p) => p.slug === slug);
+    if (!found) return null;
+    return mapInitialProduct(found, 0);
+  }
+
   try {
     await ensureDatabaseReady();
-    const result = await db.select().from(products).where(eq(products.slug, slug)).limit(1);
+    const database = await getDb();
+    const result = await database.select().from(products).where(eq(products.slug, slug)).limit(1);
     if (result.length > 0) return result[0];
   } catch (e) {
     console.warn("DB fetch by slug fallback:", e);
@@ -163,29 +202,5 @@ export async function getProductBySlug(slug: string): Promise<Product | null> {
   const found = INITIAL_PRODUCTS.find((p) => p.slug === slug);
   if (!found) return null;
 
-  return {
-    id: 1,
-    slug: found.slug,
-    name: found.name,
-    tagline: found.tagline,
-    category: found.category,
-    collection: found.collection,
-    price: found.price,
-    compareAtPrice: found.compareAtPrice ?? null,
-    description: found.description,
-    story: found.story,
-    materials: found.materials,
-    gemstone: found.gemstone,
-    caratWeight: found.caratWeight ?? null,
-    details: found.details,
-    availableSizes: found.availableSizes,
-    images: found.images,
-    isBestseller: found.isBestseller ?? false,
-    isNew: found.isNew ?? false,
-    isFeatured: found.isFeatured ?? false,
-    stock: found.stock,
-    rating: found.rating,
-    reviewCount: found.reviewCount,
-    createdAt: new Date(),
-  };
+  return mapInitialProduct(found, 0);
 }

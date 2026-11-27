@@ -3,22 +3,57 @@ import { Pool } from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is required");
+let pool: Pool | null = null;
+let dbInstance: ReturnType<typeof drizzle> | null = null;
+
+function getPool(): Pool {
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is not configured");
+  }
+
+  if (!pool) {
+    pool = new Pool({
+      connectionString: databaseUrl,
+    });
+  }
+
+  return pool;
 }
 
-const globalForDb = globalThis as typeof globalThis & {
-  __arenaNextJsPostgresqlPool?: Pool;
-};
+function getDb() {
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is not configured");
+  }
 
-export const pool =
-  globalForDb.__arenaNextJsPostgresqlPool ??
-  new Pool({
-    connectionString: databaseUrl,
-  });
+  if (!dbInstance) {
+    dbInstance = drizzle(getPool());
+  }
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__arenaNextJsPostgresqlPool = pool;
+  return dbInstance;
 }
 
-export const db = drizzle(pool);
+export const db = new Proxy({} as ReturnType<typeof drizzle>, {
+  get(_target, prop) {
+    if (!databaseUrl) {
+      throw new Error("DATABASE_URL is not configured");
+    }
+    const instance = getDb();
+    const value = instance[prop as keyof typeof instance];
+    if (typeof value === "function") {
+      return value.bind(instance);
+    }
+    return value;
+  },
+});
+
+export function isDatabaseConfigured(): boolean {
+  return !!databaseUrl;
+}
+
+export async function closePool() {
+  if (pool) {
+    await pool.end();
+    pool = null;
+    dbInstance = null;
+  }
+}
